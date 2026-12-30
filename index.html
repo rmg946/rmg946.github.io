@@ -1,0 +1,359 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<title>GitHub Lite</title>
+<style>
+  :root { --bg: #f6f8fa; --card: #fff; --text: #1f2328; --soft: #59636e; --line: #d1d9e0; --link: #0969da; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #0d1117; --card: #161b22; --text: #e6edf3; --soft: #9198a1; --line: #30363d; --link: #4493f8; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 16px/1.45 -apple-system, sans-serif; background: var(--bg); color: var(--text);
+         word-wrap: break-word; overflow-wrap: anywhere; -webkit-text-size-adjust: 100%; }
+  a { color: var(--link); text-decoration: none; }
+  header { background: #24292f; padding: 10px; display: flex; align-items: center; }
+  header a { color: #fff; font-weight: 600; margin-right: 10px; white-space: nowrap; }
+  form { display: flex; flex: 1; }
+  input, select, button, .btn { font: inherit; padding: 8px 12px; border: 1px solid var(--line);
+    border-radius: 6px; background: var(--card); color: var(--text); -webkit-appearance: none; }
+  input { flex: 1; min-width: 0; }
+  .btn { display: inline-block; margin: 0 6px 6px 0; }
+  main { padding: 12px; max-width: 900px; margin: 0 auto; }
+  h1 { font-size: 20px; margin: 4px 0; }
+  h2 { font-size: 18px; margin: 0 0 4px; }
+  nav { display: flex; border-bottom: 1px solid var(--line); margin: 10px 0; }
+  nav a { padding: 10px 14px; color: var(--text); }
+  nav a.on { border-bottom: 2px solid #fd8c73; font-weight: 600; }
+  .box { background: var(--card); border: 1px solid var(--line); border-radius: 6px; margin-bottom: 12px; }
+  .row { display: block; padding: 11px 12px; border-top: 1px solid var(--line); }
+  .row:first-child { border-top: 0; }
+  .pad { padding: 12px; }
+  .soft { color: var(--soft); font-size: 13px; }
+  pre { overflow-x: auto; -webkit-overflow-scrolling: touch; font-size: 13px; }
+  .md img, .md video { max-width: 100%; height: auto; }
+  .md table { display: block; overflow-x: auto; }
+  iframe { width: 100%; height: 75vh; border: 1px solid var(--line); background: #fff; }
+</style>
+</head>
+<body>
+<header>
+  <a href="#/">GitHub Lite</a>
+  <form id="form"><input id="q" type="search" autocapitalize="off" autocorrect="off"
+    placeholder="Rechercher ou coller un lien" aria-label="Rechercher ou coller un lien GitHub"></form>
+</header>
+<main id="main"></main>
+<script>
+'use strict';
+var main = document.getElementById('main');
+var API = 'https://api.github.com/';
+var RAW = 'https://raw.githubusercontent.com/';
+var base = new URL('./', location.href).href;
+var current = 0;
+
+function h(tag, props) {
+  var e = document.createElement(tag);
+  for (var k in props || {}) e[k] = props[k];
+  for (var i = 2; i < arguments.length; i++) {
+    [].concat(arguments[i]).forEach(function (c) { if (c || c === 0) e.append(c); });
+  }
+  return e;
+}
+function link(href, text, cls) { return h('a', { href: href, className: cls || '' }, text); }
+function enc(path) { return path.split('/').map(encodeURIComponent).join('/'); }
+function date(s) { return new Date(s).toLocaleDateString('fr-FR'); }
+function size(n) { return n > 1048576 ? (n / 1048576).toFixed(1) + ' Mo' : Math.ceil(n / 1024) + ' Ko'; }
+
+/* Sans compte, GitHub limite à 60 requêtes par heure : on garde les réponses 5 minutes. */
+function api(path, accept) {
+  var key = (accept || '') + path;
+  try {
+    var hit = JSON.parse(sessionStorage.getItem(key));
+    if (hit && Date.now() - hit.t < 300000) return Promise.resolve(hit.d);
+  } catch (e) {}
+  return fetch(API + path, { headers: { Accept: accept || 'application/vnd.github+json' } }).then(function (res) {
+    if (res.status === 403 || res.status === 429) {
+      var reset = new Date(res.headers.get('x-ratelimit-reset') * 1000);
+      throw new Error('Limite GitHub atteinte. Réessayez vers ' + reset.toLocaleTimeString('fr-FR') + '.');
+    }
+    if (res.status === 404) throw new Error('Introuvable (ou dépôt privé).');
+    if (!res.ok) throw new Error('Erreur GitHub ' + res.status);
+    return /\.html$/.test(accept || '') ? res.text() : res.json();
+  }).then(function (d) {
+    try { sessionStorage.setItem(key, JSON.stringify({ t: Date.now(), d: d })); } catch (e) {}
+    return d;
+  });
+}
+
+/* HTML déjà nettoyé par GitHub ; on corrige seulement les chemins relatifs. */
+function markdown(html, repo, ref, dir) {
+  var box = h('div', { className: 'md', innerHTML: html || '' });
+  var folder = dir ? enc(dir) + '/' : '';
+  box.querySelectorAll('img[src], a[href]').forEach(function (el) {
+    var attr = el.tagName === 'IMG' ? 'src' : 'href';
+    var v = el.getAttribute(attr);
+    if (/^([a-z]+:|\/\/|#)/i.test(v)) {
+      // Une ancre casserait la navigation de la page.
+      if (v[0] === '#') el.removeAttribute(attr);
+      return;
+    }
+    var path = v[0] === '/' ? v.slice(1) : folder + v;
+    el.setAttribute(attr, attr === 'src' ? RAW + repo + '/' + enc(ref) + '/' + path
+      : '#/' + repo + '/blob/' + enc(ref) + '/' + path);
+  });
+  return box;
+}
+
+/* Lien GitHub ou "nom/depot" -> route ; sinon recherche. */
+function route(value) {
+  var v = value.trim();
+  var m = /^(?:https?:\/\/)?(?:www\.)?github\.com\/([^?#]*)/i.exec(v);
+  if (m) return '#/' + m[1].replace(/\/+$/, '').replace(/\.git$/, '');
+  m = /^(?:https?:\/\/)?([\w-]+)\.github\.io(?:\/([^\/?#]+))?/i.exec(v);
+  if (m) return '#/' + m[1] + '/' + (m[2] || m[1] + '.github.io');
+  if (/^[\w-]+\/[\w.-]+$/.test(v)) return '#/' + v;
+  return v ? '#/search?q=' + encodeURIComponent(v) : '#/';
+}
+
+function repoList(repos) {
+  return h('div', { className: 'box' }, repos.map(function (r) {
+    return h('a', { className: 'row', href: '#/' + r.full_name },
+      h('b', null, r.full_name),
+      h('div', { className: 'soft' }, r.description),
+      h('div', { className: 'soft' }, '★ ' + r.stargazers_count + (r.language ? ' · ' + r.language : '') +
+        ' · maj ' + date(r.pushed_at)));
+  }));
+}
+
+/* Affiche une liste paginée avec un bouton "Plus". */
+function paged(target, path, accept, render, per, page) {
+  return api(path + (path.indexOf('?') < 0 ? '?' : '&') + 'per_page=' + per + '&page=' + page, accept)
+    .then(function (data) {
+      var items = data.items || data;
+      if (!items.length && page === 1) target.append(h('p', null, 'Rien à afficher.'));
+      else if (items.length) target.append(render(items));
+      if (items.length === per) {
+        var more = h('button', { onclick: function () {
+          more.disabled = true;
+          paged(target, path, accept, render, per, page + 1).then(function () { more.remove(); })
+            .catch(function (e) { more.disabled = false; more.textContent = e.message; });
+        } }, 'Plus');
+        target.append(more);
+      }
+    });
+}
+
+function release(repo, r) {
+  var files = r.assets.map(function (a) {
+    return h('a', { className: 'row', href: a.browser_download_url }, '⬇ ' + a.name,
+      h('span', { className: 'soft' }, ' · ' + size(a.size) + ' · ' + a.download_count + ' tél.'));
+  });
+  [['zip', r.zipball_url], ['tar.gz', r.tarball_url]].forEach(function (s) {
+    if (s[1]) files.push(h('a', { className: 'row', href: s[1] }, '⬇ Code source (' + s[0] + ')'));
+  });
+  return h('div', { className: 'box' },
+    h('div', { className: 'pad' },
+      h('h2', null, link('#/' + repo + '/releases/tag/' + encodeURIComponent(r.tag_name), r.name || r.tag_name)),
+      h('div', { className: 'soft' }, r.tag_name + ' · ' + date(r.published_at || r.created_at) +
+        (r.prerelease ? ' · préversion' : '')),
+      markdown(r.body_html, repo, r.tag_name, '')),
+    files);
+}
+
+function issueRow(repo, i) {
+  return h('a', { className: 'row', href: '#/' + repo + '/issues/' + i.number },
+    (i.state === 'open' ? '🟢 ' : '🟣 ') + i.title,
+    h('div', { className: 'soft' }, '#' + i.number + ' · ' + i.user.login + ' · ' + date(i.created_at) +
+      ' · ' + i.comments + ' com.'));
+}
+
+function comment(repo, c) {
+  return h('div', { className: 'box pad' },
+    h('div', { className: 'soft' }, c.user.login + ' · ' + date(c.created_at)),
+    markdown(c.body_html, repo, 'HEAD', ''));
+}
+
+var FULL = 'application/vnd.github.full+json';
+
+function showRepo(out, repo, kind, rest) {
+  return api('repos/' + repo).then(function (info) {
+    var tab = kind === 'releases' || kind === 'issues' ? kind : 'code';
+    out.append(
+      h('h1', null, link('#/' + info.owner.login, info.owner.login), ' / ', link('#/' + repo, info.name)),
+      h('div', null, info.description),
+      h('div', { className: 'soft' }, '★ ' + info.stargazers_count + ' · ⑂ ' + info.forks_count +
+        (info.license ? ' · ' + info.license.name : '')),
+      h('nav', null, ['code', 'releases', 'issues'].map(function (t) {
+        return link('#/' + repo + (t === 'code' ? '' : '/' + t),
+          { code: 'Code', releases: 'Releases', issues: 'Issues' }[t], t === tab ? 'on' : '');
+      })));
+    var body = h('div');
+    out.append(body);
+
+    if (kind === 'releases') {
+      if (rest[0] === 'tag') {
+        return api('repos/' + repo + '/releases/tags/' + enc(rest.slice(1).join('/')), FULL)
+          .then(function (r) { body.append(release(repo, r)); });
+      }
+      return paged(body, 'repos/' + repo + '/releases', FULL, function (list) {
+        return h('div', null, list.map(function (r) { return release(repo, r); }));
+      }, 10, 1);
+    }
+
+    if (kind === 'issues') {
+      var n = rest[0];
+      if (!n) {
+        return paged(body, 'repos/' + repo + '/issues?state=all', null, function (list) {
+          // L'API mélange les pull requests aux issues.
+          return h('div', { className: 'box' }, list.filter(function (i) { return !i.pull_request; })
+            .map(function (i) { return issueRow(repo, i); }));
+        }, 30, 1);
+      }
+      return api('repos/' + repo + '/issues/' + encodeURIComponent(n), FULL).then(function (i) {
+        body.append(h('h2', null, i.title + ' #' + i.number), comment(repo, i));
+        if (!i.comments) return;
+        return paged(body, 'repos/' + repo + '/issues/' + i.number + '/comments', FULL, function (list) {
+          return h('div', null, list.map(function (c) { return comment(repo, c); }));
+        }, 30, 1);
+      });
+    }
+
+    // shortcut: une branche dont le nom contient "/" n'est ouvrable que via le menu racine.
+    var ref = kind ? rest[0] : info.default_branch;
+    var path = kind ? rest.slice(1).join('/') : '';
+    if (kind === 'run') return run(body, repo, ref, path);
+    return showCode(body, repo, ref, path, kind === 'blob');
+  });
+}
+
+function showCode(body, repo, ref, path, isFile) {
+  var select = h('select', { ariaLabel: 'Branche', onchange: function () {
+    location.hash = '#/' + repo + '/tree/' + encodeURIComponent(select.value);
+  } }, h('option', { value: ref }, ref));
+  api('repos/' + repo + '/branches?per_page=100').then(function (list) {
+    list.forEach(function (b) { if (b.name !== ref) select.append(h('option', { value: b.name }, b.name)); });
+  }).catch(function () {});
+
+  body.append(h('p', null, select, ' ',
+    link('#/' + repo + '/run/' + encodeURIComponent(ref) + (path ? '/' + enc(path) : ''), '▶ Ouvrir le site', 'btn'),
+    link('https://github.com/' + repo + '/archive/' + enc(ref) + '.zip', '⬇ ZIP', 'btn')));
+
+  var at = '#/' + repo + '/tree/' + encodeURIComponent(ref);
+  var crumbs = h('p', null, link(at, repo.split('/')[1]));
+  path.split('/').filter(Boolean).forEach(function (part) {
+    at += '/' + encodeURIComponent(part);
+    crumbs.append(' / ', link(at, part));
+  });
+  body.append(crumbs);
+  var dir = path.split('/').slice(0, -1).join('/');
+  var rawUrl = RAW + repo + '/' + enc(ref) + '/' + enc(path);
+
+  if (isFile) {
+    body.append(h('p', null, link(rawUrl, 'Fichier brut', 'btn')));
+    if (/\.(png|jpe?g|gif|webp|svg|ico)$/i.test(path)) {
+      body.append(h('div', { className: 'md' }, h('img', { src: rawUrl, alt: path })));
+      return;
+    }
+    return fetch(rawUrl).then(function (res) {
+      if (!res.ok) throw new Error('Fichier introuvable.');
+      return res.text();
+    }).then(function (t) {
+      // shortcut: affichage limité à 200 000 caractères pour ne pas figer un vieux téléphone.
+      body.append(h('pre', { className: 'box pad' }, t.slice(0, 200000)));
+    });
+  }
+
+  var q = '?ref=' + encodeURIComponent(ref);
+  return api('repos/' + repo + '/contents/' + enc(path) + q).then(function (items) {
+    if (!Array.isArray(items)) return showCode(body, repo, ref, items.path, true);
+    items.sort(function (a, b) { return (b.type === 'dir') - (a.type === 'dir') || a.name.localeCompare(b.name); });
+    body.append(h('div', { className: 'box' }, items.map(function (i) {
+      return link('#/' + repo + '/' + (i.type === 'dir' ? 'tree' : 'blob') + '/' + encodeURIComponent(ref) + '/' + enc(i.path),
+        (i.type === 'dir' ? '📁 ' : '📄 ') + i.name, 'row');
+    })));
+    var readme = items.filter(function (i) { return /^readme(\.|$)/i.test(i.name); })[0];
+    if (!readme) return;
+    return api('repos/' + repo + '/contents/' + enc(readme.path) + q, 'application/vnd.github.html')
+      .then(function (html) {
+        body.append(h('div', { className: 'box pad' }, markdown(html, repo, ref, isFile ? dir : path)));
+      });
+  });
+}
+
+/* Lance le site du dépôt, converti par sw.js. */
+function run(body, repo, ref, path) {
+  if (!('serviceWorker' in navigator)) {
+    throw new Error('Il faut ouvrir cette page en HTTPS, hors navigation privée.');
+  }
+  var root = repo + '/' + encodeURIComponent(ref) + '/';
+  var dir = path ? enc(path) + '/' : '';
+  var pages = /\.html?$/i.test(path) ? [root + enc(path)]
+    : ['dist/', 'build/', 'docs/', '', 'public/'].map(function (d) { return root + dir + d + 'index.html'; });
+  body.append(h('p', { className: 'soft' }, 'Ce code s\'exécute sur votre appareil : dépôts de confiance seulement.'));
+  function next(i) {
+    if (i === pages.length) throw new Error('Aucune page web (index.html) dans ce dépôt.');
+    return fetch(RAW + pages[i], { method: 'HEAD' }).then(function (res) {
+      return res.ok ? pages[i] : next(i + 1);
+    });
+  }
+  return navigator.serviceWorker.register('sw.js')
+    .then(function () { return navigator.serviceWorker.ready; })
+    .then(function () { return next(0); })
+    .then(function (page) {
+      body.append(link(base + 'v/' + page, 'Plein écran', 'btn'),
+        h('iframe', { src: base + 'v/' + page, title: 'Site du dépôt' }));
+    });
+}
+
+function render() {
+  var id = ++current;
+  var out = h('div');
+  var hash = location.hash.slice(2);
+  var job;
+  main.textContent = '';
+  main.append(out);
+  window.scrollTo(0, 0);
+  var status = h('p', { className: 'soft', role: 'status' }, 'Chargement…');
+  main.append(status);
+
+  try {
+    if (hash.indexOf('search?q=') === 0) {
+      var q = hash.slice(9);
+      job = paged(out, 'search/repositories?q=' + q, null, repoList, 20, 1);
+    } else {
+      var s = hash.split('?')[0].split('/').filter(Boolean).map(decodeURIComponent);
+      if (!s.length) {
+        out.append(h('p', null, 'Cherchez un dépôt ou collez un lien GitHub en haut.'));
+        job = Promise.resolve();
+      } else if (s.length === 1) {
+        var user = encodeURIComponent(s[0]);
+        job = api('users/' + user).then(function (u) {
+          out.append(h('h1', null, u.name || u.login), h('p', null, u.bio));
+          return paged(out, 'users/' + user + '/repos?sort=pushed', null, repoList, 30, 1);
+        });
+      } else {
+        job = showRepo(out, encodeURIComponent(s[0]) + '/' + encodeURIComponent(s[1]), s[2], s.slice(3));
+      }
+    }
+  } catch (e) { job = Promise.reject(e); }
+
+  job.then(function () { status.remove(); }).catch(function (e) {
+    if (id === current) status.textContent = e.message;
+  });
+}
+
+document.getElementById('form').addEventListener('submit', function (e) {
+  e.preventDefault();
+  var input = document.getElementById('q');
+  input.blur();
+  location.hash = route(input.value);
+});
+window.addEventListener('hashchange', render);
+var old = new URLSearchParams(location.search).get('url');
+if (old && !location.hash) history.replaceState(null, '', base + route(old));
+render();
+</script>
+</body>
+</html>
